@@ -1,0 +1,60 @@
+name: render-short
+on:
+  workflow_dispatch:
+  push:
+    paths: ['short/**', 'cartoon/**']
+
+env:
+  CHUNKS: 20         # jumlah potongan paralel (harus sama dengan daftar matrix di bawah)
+
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        chunk: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: {node-version: 22}
+      - name: Dependensi
+        run: |
+          sudo apt-get update -y && sudo apt-get install -y ffmpeg fonts-dejavu-core
+          cd web && npm ci
+      - name: Timing dari audio
+        run: ci/prepare.sh
+      - name: Render potongan ${{ matrix.chunk }}
+        env:
+          SOFTGL: '1'
+          CHROME: /usr/bin/google-chrome
+        run: |
+          mkdir -p out
+          node cartoon/make.mjs short/scene.js out/part-${{ matrix.chunk }}.mp4 --chunk ${{ matrix.chunk }}/${{ env.CHUNKS }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: part-${{ matrix.chunk }}
+          path: out/part-${{ matrix.chunk }}.mp4
+          retention-days: 2
+
+  join:
+    needs: render
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update -y && sudo apt-get install -y ffmpeg
+      - uses: actions/download-artifact@v4
+        with: {path: parts, pattern: part-*, merge-multiple: true}
+      - name: Gabung + pasang suara
+        run: |
+          for i in $(seq 0 $((CHUNKS-1))); do echo "file 'parts/part-$i.mp4'" >> list.txt; done
+          ffmpeg -y -loglevel error -f concat -safe 0 -i list.txt -c copy video-bisu.mp4
+          if [ -f short/narasi.mp3 ]; then
+            ffmpeg -y -loglevel error -i video-bisu.mp4 -i short/narasi.mp3 \
+              -filter_complex "[1:a]adelay=100|100,loudnorm=I=-14:TP=-1:LRA=11[a]" \
+              -map 0:v -map "[a]" -c:v copy -c:a aac -b:a 192k -shortest short-final.mp4
+          else
+            cp video-bisu.mp4 short-final.mp4
+          fi
+      - uses: actions/upload-artifact@v4
+        with: {name: short-final, path: short-final.mp4}
